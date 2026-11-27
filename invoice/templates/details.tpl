@@ -4,14 +4,36 @@
 	{if $session->canAccess($session::SECTION_ACCOUNTING, $session::ACCESS_WRITE)}
 	<aside>
 		{linkbutton shape="eye" label="Visualiser" href="?id=%d&print"|args:$invoice.id target="_dialog"}
+		{if $invoice.provider_id || $invoice.status !== $invoice::STATUS_DRAFT}
+			{linkbutton shape="history" label="Voir les événements" href="events.php?id=%d"|args:$invoice.id target="_dialog"}
+		{/if}
+
 		{if $invoice->type !== $invoice::TYPE_CREDIT}
 			{linkbutton shape="plus" label="Dupliquer" href="duplicate.php?id=%d"|args:$invoice.id}
 		{/if}
-		{if $invoice->isDraft()}
+		{if $dev_mode}
+			{linkbutton shape="check" label="Validateur CII" href="?id=%d&validate"|args:$invoice.id target="_dialog"}
+		{/if}
+		{if $invoice->canDelete()}
 			{linkbutton shape="delete" label="Supprimer" href="delete.php?id=%d"|args:$invoice.id target="_dialog"}
+		{elseif $invoice->canCancel()}
+			{linkbutton shape="delete" label="Annuler" href="cancel.php?id=%d"|args:$invoice.id target="_dialog"}
+		{/if}
+		{if $invoice->canEdit()}
 			{linkbutton shape="edit" label="Modifier" href="edit.php?id=%d"|args:$invoice.id target="_dialog"}
-		{elseif $facturx_enabled}
-			{linkbutton shape="download" label="Télécharger" href="?id=%d&download"|args:$invoice.id}
+		{/if}
+		{if !$invoice->isDraft() && $facturx_enabled}
+			{if $invoice->isQuote() || !$client->isBusiness()}
+				{linkbutton shape="download" label="Télécharger" href="?id=%d&download"|args:$invoice.id}
+			{else}
+				{linkmenu shape="download" label="Télécharger…" right=true}
+					{linkbutton shape="pdf" label="Format PDF (Factur-X)" href="?id=%d&download"|args:$invoice.id}
+					{if $client->canChorusPro()}
+						{linkbutton shape="download" label="Format Chorus Pro" href="?id=%d&download=choruspro"|args:$invoice.id}
+					{/if}
+					{linkbutton shape="code" label="Format CII (XML)" href="?id=%d&download=cii"|args:$invoice.id}
+				{/linkmenu}
+			{/if}
 		{/if}
 	</aside>
 	{/if}
@@ -23,10 +45,11 @@
 <form method="post" action="">
 
 {if $_GET.msg === 'ACCEPTED'}
-	<p class="confirm block">
-		Le devis a été accepté, voici la facture créée à partir du devis.<br />
-		Vérifiez que la facture est conforme avant de la valider.
-	</p>
+	<div class="confirm block">
+		<h3>Le devis a été accepté, voici la facture créée à partir du devis.</h3>
+		<p>Vérifiez que la facture est conforme à la commande avant de la valider.</p>
+		<p>Le devis reste disponible dans la liste des documents.</p>
+	</div>
 {elseif $_GET.msg === 'CREDIT'}
 	<p class="confirm block">
 		La facture a été annulée, voici l'avoir correspondant.<br />
@@ -35,7 +58,7 @@
 {/if}
 
 {if $session->canAccess($session::SECTION_ACCOUNTING, $session::ACCESS_WRITE)}
-	{if $invoice.status === 'draft' && $invoice.total}
+	{if $invoice->isDraft() && $invoice.total && $export.lines}
 		<div class="alert block">
 			<h3>Statut&nbsp;: brouillon</h3>
 			<p class="submit">{button shape="check" name="validate" label="Valider" type="submit" class="main"}</p>
@@ -53,7 +76,6 @@
 				<h3>Statut&nbsp;: à envoyer au client</h3>
 				<p>
 					{button shape="mail" name="send_email" label="Envoyer par e-mail" type="submit" class="main"}
-					{linkbutton shape="download" label="Télécharger" href="?id=%d&download"|args:$invoice.id}
 					{button shape="check" name="mark_sent" label="Marquer comme envoyé" type="submit"}
 				</p>
 			</div>
@@ -74,18 +96,26 @@
 			<div class="alert block">
 				<h3>Statut&nbsp;: à envoyer au client</h3>
 				<p>
-					{button shape="mail" name="send_email" label="Envoyer par e-mail" type="submit" class="main"}
-					{linkbutton shape="download" label="Télécharger" href="?id=%d&download"|args:$invoice.id}
-					{button shape="check" name="mark_sent" label="Marquer comme envoyée" type="submit"}
+					{if $provider_name && $client->requiresEInvoicing()}
+						{button shape="export" name="send_provider" label="Envoyer à %s"|args:$provider_name type="submit" class="main"}
+					{else}
+						{button shape="mail" name="send_email" label="Envoyer par e-mail" type="submit" class="main"}
+						{if $invoice->isCredit()}
+							{button shape="check" name="mark_sent" label="Marquer comme envoyé" type="submit"}
+						{else}
+							{button shape="check" name="mark_sent" label="Marquer comme envoyée" type="submit"}
+						{/if}
+					{/if}
 				</p>
 			</div>
 		{elseif $invoice.status === $invoice::STATUS_AWAITING_PAYMENT}
 			<div class="alert block">
-				<h3>Statut&nbsp;: en attente de règlement</h3>
+				<h3>Statut&nbsp;: en attente de paiement</h3>
+				<p>Envoyée le {$invoice.sent_date|date_short}</p>
 				{*<p>{linkbutton shape="plus" label="Saisir un paiement" href="payment.php?id=%s"|args:$invoice.id target="_dialog"}</p>*}
 				<p>
 					{button shape="check" name="mark_paid" label="Marquer comme payée" type="submit"}
-					{button shape="delete" name="cancel" label="Annuler et créer un avoir" type="submit"}
+					{button shape="delete" name="cancel" label="Annuler" type="submit"}
 				</p>
 			</div>
 		{elseif $invoice.status === $invoice::STATUS_AWAITING_REFUND}
@@ -100,110 +130,22 @@
 	{/if}
 {/if}
 
-<dl class="describe">
-	<dt>Type</dt>
-	<dd>{$invoice->getTypeLabel()}</dd>
-	<dt>Statut</dt>
-	<dd>
-		{tag label=$invoice->getStatusLabel() color=$invoice->getStatusColor()}
-	</dd>
-	<dt>Numéro</dt>
-	<dd>{if $invoice->isDraft()}(En attente de validation){else}{$invoice->getReference()}{/if}</dd>
-	<dt>Objet</dt>
-	<dd><h2>{$invoice.label}</h2></dd>
-	<dt>Date</dt>
-	<dd>{$invoice.date_created|date_short}</dd>
-	<dt>Date d'échéance</dt>
-	<dd>{$invoice.date_expiry|date_short}</dd>
-	<dt>Client</dt>
-	<dd>
-		<strong>{$invoice->client()->name}</strong>
-	</dd>
-	{if $invoice.operation_type}
-		<dt>Nature de la facture</dt>
-		<dd>{$invoice->getOperationTypeLabel()}</dd>
-	{/if}
-	<dt>Notes</dt>
-	<dd>{if $invoice.notes}{$invoice.notes|raw|markdown}{else}—{/if}</dd>
+{if $invoice.sent_date}
+<p class="actions">
+	{button shape="mail" name="send_email" label="Renvoyer par e-mail" type="submit"}
+</p>
+{/if}
 
-	{if $invoice.id_transaction}
-	<dt>Écriture comptable</dt>
-	<dd>{link class="num" href="!acc/transactions/details.php?id=%d"|args:$invoice.id_transaction label="#%d"|args:$invoice.id_transaction}</dd>
-	{/if}
+{include file="./_details.tpl"}
 
-</dl>
-
-{if $invoice->isDraft()}
+{if $invoice->canEdit()}
 	<p class="actions">
 		{linkbutton shape="plus" label="Ajouter une ligne" href="line.php?id_invoice=%d"|args:$invoice.id target="_dialog"}
 	</p>
 {/if}
 
 {if $export.lines}
-	<table class="list">
-		<thead>
-			<tr>
-				<th scope="col">Libellé</th>
-				<td scope="col" class="money">Prix unitaire</td>
-				<td scope="col" class="money">Quantité</td>
-				<td scope="col" class="money">Total HT</td>
-				<td scope="col" class="money">Taux TVA</td>
-				<td scope="col" class="money">Total TTC</td>
-				<td></td>
-			</tr>
-		</thead>
-		<tbody>
-		{foreach from=$export.lines item="line"}
-			<tr>
-				<td>
-					<strong>{$line.item_information.name}</strong>
-					{if $line.item_information.seller_identifier}
-						<small>Réf. {$line.item_information.seller_identifier}</small>
-					{/if}
-					{if $line.item_information.description}
-						<br /><em>{$line.item_information.description|escape|nl2br}</em>
-					{/if}
-				</td>
-			<td class="money">{$line.price_details.item_net_price|raw|money_int|money_currency_html:false}</td>
-			<td class="money">{$line.invoiced_quantity|unit:$line.invoiced_quantity_code:false} <small>{$line.invoiced_quantity_code|get_unit_label}</small></td>
-			<td class="money">{$line.net_amount|raw|money_int|money_currency_html:false}</td>
-			<td class="money">{$line.vat_information.invoiced_item_vat_rate|format_vat_rate}</td>
-			<td class="money">{$line.line_with_vat_net_amount|raw|money_int|money_currency_html:false}</td>
-			<td class="actions">
-				{if $invoice->isDraft() && $session->canAccess($session::SECTION_ACCOUNTING, $session::ACCESS_WRITE)}
-					{button name="delete_line" type="submit" value=$line.identifier label="Supprimer" shape="delete"}
-					{linkbutton shape="edit" label="Modifier" href="line.php?id=%d"|args:$line.identifier}
-				{/if}
-			</td>
-		</tr>
-	{/foreach}
-	</tbody>
-	<tfoot>
-		<tr>
-			<th scope="row" colspan="5" class="total">Total HT</th>
-			<td class="money">{$export.totals.total_without_vat|raw|money_int|money_currency_html:false}</td>
-			<td></td>
-		</tr>
-		{foreach from=$export.vat_break_down item="vat"}
-			<tr>
-				<td scope="row" colspan="5" class="total">
-					TVA à {$vat.vat_category_rate|format_vat_rate}
-					{if $vat.vat_exemption_reason}
-						<br />
-						<small>TVA non applicable — {$vat.vat_exemption_reason}</small>
-					{/if}
-				</td>
-				<td class="money">{$vat.vat_category_tax_amount|raw|money_int|money_currency_html:false}</td>
-				<td></td>
-			</tr>
-		{/foreach}
-		<tr>
-			<th scope="row" colspan="5" class="total">Total TTC</th>
-			<td class="money">{$export.totals.total_with_vat|raw|money_int|money_currency_html:false}</td>
-			<td></td>
-		</tr>
-	</tfoot>
-	</table>
+	{include file="./_lines.tpl"}
 {else}
 	<p class="alert block">
 		Aucune ligne dans ce document.<br />
@@ -213,30 +155,6 @@
 {csrf_field key=$csrf_key}
 </form>
 
-{*
-{if $invoice->canPay() || $payments->count()}
-	<h2 class="ruler">Paiements</h2>
-
-	{if $payments->count()}
-		{include file="common/dynamic_list_head.tpl" list=$payments disable_user_sort=true}
-		{foreach from=$payments->iterate() item="payment"}
-			<tr>
-				<td class="num">{link class="num" href="!acc/transactions/details.php?id=%d"|args:$payment.id label="#%d"|args:$payment.id}</td>
-				<td>{$payment.date|date_short}</td>
-				<td>{$payment.label}</td>
-				<td class="money">{$payment.credit|raw|money_currency_html}</td>
-			</tr>
-		{/foreach}
-		</tbody>
-		</table>
-	{/if}
-
-	{if $invoice->canPay() && $session->canAccess($session::SECTION_ACCOUNTING, $session::ACCESS_WRITE)}
-		<p class="actions-center">
-			{linkbutton shape="plus" label="Saisir un paiement" href="payment.php?id=%d"|args:$invoice.id target="_dialog"}
-		</p>
-	{/if}
-{/if}
-*}
+{include file="./_payments.tpl"}
 
 {include file="_foot.tpl"}

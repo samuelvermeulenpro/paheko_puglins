@@ -7,6 +7,14 @@ $title = Invoices::getTypeLabel($invoice->type_code) . ' ' . $invoice->number;
 <head>
 	<meta charset="utf-8" />
 	<title>{$title}</title>
+	{if $is_seller_org}
+	<style type="text/css">
+	:root {ldelim}
+		--main-color: {$color1};
+		--secondary-color: {$color2};
+	{rdelim}
+	</style>
+	{/if}
 	{if !empty($css)}
 		<style type="text/css">
 		{$css|raw}
@@ -20,7 +28,10 @@ $title = Invoices::getTypeLabel($invoice->type_code) . ' ' . $invoice->number;
 
 {if !$_GET.print && empty($export)}
 	<nav class="buttons">
-		{linkbutton href="%s&print=yes"|args:$self_url label="Imprimer" target="_blank" shape="print"}
+		<a href={"%s&print=yes"|args:$self_url} target="_blank">
+			<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 17v-2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v2M7 17v2a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2v-2M7 17H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1m0 0V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2M6 7h12m0 0h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2M7 10h1"/></svg>
+			Imprimer
+		</a>
 	</nav>
 {/if}
 
@@ -30,27 +41,31 @@ $title = Invoices::getTypeLabel($invoice->type_code) . ' ' . $invoice->number;
 	</section>
 {elseif $status === 'cancelled'}
 	<section class="watermark">
-		{if $invoice.type_code === 231}Annulé{else}Annulée{/if}
+		{if $is_quote}Annulé{else}Annulée{/if}
 	</section>
 {/if}
 
-<section class="seller contact{if $is_org} org{/if}">
-	{include file="./_contact.html" contact=$invoice.seller}
-</section>
-
-<main>
-	<section class="buyer contact">
-		{include file="./_contact.html" contact=$invoice.buyer}
+<header class="contacts">
+	<section class="seller contact{if $is_seller_org} org{/if}">
+		{if $is_seller_org && $config.files.logo}<img src="{$config->fileURL('logo', '150px')}" class="logo" />{/if}
+		{include file="./_contact.html" contact=$invoice.seller type="seller"}
 	</section>
 
-	{if true || $parent_format === 'facturx'}
-		<div class="facturx">
-			<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24"><path fill="currentColor" d="m23 12l-2.44-2.78l.34-3.68l-3.61-.82l-1.89-3.18L12 3L8.6 1.54L6.71 4.72l-3.61.81l.34 3.68L1 12l2.44 2.78l-.34 3.69l3.61.82l1.89 3.18L12 21l3.4 1.46l1.89-3.18l3.61-.82l-.34-3.68zm-13 5l-4-4l1.41-1.41L10 14.17l6.59-6.59L18 9z"/></svg>
-			Facture électronique au format <strong>Factur-X</strong>
-		</div>
-	{/if}
+	<section class="buyer contact">
+		<h5>Client&nbsp;:</h5>
+		{include file="./_contact.html" contact=$invoice.buyer type="buyer"}
+	</section>
+</header>
 
+<main>
 	<section class="info">
+		{if ($parent_format === 'facturx' || $parent_format === 'choruspro') && !$is_quote}
+			<div class="facturx">
+				<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24"><path fill="currentColor" d="m23 12l-2.44-2.78l.34-3.68l-3.61-.82l-1.89-3.18L12 3L8.6 1.54L6.71 4.72l-3.61.81l.34 3.68L1 12l2.44 2.78l-.34 3.69l3.61.82l1.89 3.18L12 21l3.4 1.46l1.89-3.18l3.61-.82l-.34-3.68zm-13 5l-4-4l1.41-1.41L10 14.17l6.59-6.59L18 9z"/></svg>
+				Facture électronique au format <strong>Factur-X</strong>
+			</div>
+		{/if}
+
 		<h1>{$title}</h1>
 		{foreach from=$invoice.notes item="note"}
 			{if $note.subject_code === 'AAI'}
@@ -64,19 +79,26 @@ $title = Invoices::getTypeLabel($invoice->type_code) . ' ' . $invoice->number;
 			<h4>Date d'échéance : {$invoice.payment_due_date|date_short}</h4>
 		{/if}
 
-		{if $invoice.buyer_reference || $invoice.contract_reference}
+		{if $invoice.buyer_reference || $invoice.purchase_order_reference}
 		<dl class="refs">
 			{if $invoice.buyer_reference}
 				<dt>{if $invoice.buyer.country_code === 'FR'}Service exécutant{else}Référence acheteur{/if}</dt>
 				<dd>{$invoice.buyer_reference}</dd>
 			{/if}
-			{if $invoice.contract_reference}
+			{if $invoice.purchase_order_reference}
 				<dt>{if $invoice.buyer.country_code === 'FR'}Numéro d'engagement{else}Référence de contrat{/if}</dt>
-				<dd>{$invoice.contract_reference}</dd>
+				<dd>{$invoice.purchase_order_reference}</dd>
 			{/if}
 		</dl>
 		{/if}
 	</section>
+
+	{if $show_received_alert}
+		<p class="alert">
+			Document généré automatiquement à partir d'une facture électronique.<br />
+			La facture électronique archivée par votre plateforme agréée demeure le seul document légal faisant foi.
+		</p>
+	{/if}
 
 	<section class="lines">
 		<table>
@@ -131,6 +153,14 @@ $title = Invoices::getTypeLabel($invoice->type_code) . ' ' . $invoice->number;
 					<th scope="row" colspan="6" class="total">Total TTC</th>
 					<td class="money">{$invoice.totals.total_with_vat|raw|money_int|money_html:false} {$invoice.currency_code}</td>
 				</tr>
+				<tr>
+					<th scope="row" colspan="6" class="total">Déjà payé</th>
+					<td class="money">{$invoice.totals.paid_amount|raw|money_int|money_html:false} {$invoice.currency_code}</td>
+				</tr>
+				<tr>
+					<th scope="row" colspan="6" class="total">Reste à payer</th>
+					<td class="money">{$invoice.totals.amount_due_for_payment|raw|money_int|money_html:false} {$invoice.currency_code}</td>
+				</tr>
 			</tfoot>
 		</table>
 	</section>
@@ -144,13 +174,13 @@ $title = Invoices::getTypeLabel($invoice->type_code) . ' ' . $invoice->number;
 						{$invoice.payment_instructions.payment_means_text|escape|nl2br}
 					</p>
 				{/if}
-				{if $invoice.payment_instructions.credit_transfers}
+				{if $invoice.payment_instructions.credit_transfers.0}
 					<p>
-						{$invoice.payment_instructions.credit_transfers.payment_account_identifier.scheme}&nbsp;:
-						{$invoice.payment_instructions.credit_transfers.payment_account_identifier.value}
-						{if $invoice.payment_instructions.credit_transfers.payment_service_provider_identifier}
+						{$invoice.payment_instructions.credit_transfers.0.payment_account_identifier.scheme}&nbsp;:
+						{$invoice.payment_instructions.credit_transfers.0.payment_account_identifier.value}
+						{if $invoice.payment_instructions.credit_transfers.0.payment_service_provider_identifier}
 							/ BIC&nbsp;:
-							{$invoice.payment_instructions.credit_transfers.payment_service_provider_identifier}
+							{$invoice.payment_instructions.credit_transfers.0.payment_service_provider_identifier}
 						{/if}
 					</p>
 				{/if}

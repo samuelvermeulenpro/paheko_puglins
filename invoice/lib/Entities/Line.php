@@ -47,6 +47,7 @@ class Line extends Entity
 		'HUR' => 'heure',
 		'MIN' => 'minute',
 		'LTR' => 'litre',
+		'1I'  => 'forfait', // fixed rate: A unit of quantity expressed as a predetermined or set rate for usage of a facility or service.
 		'XZZ' => 'autre',
 	];
 
@@ -109,14 +110,15 @@ class Line extends Entity
 		$this->assert(!isset($this->description) || mb_strlen(trim($this->description)) <= 10000, 'Le libellé doit faire au maximum 10.000 caractères');
 		$this->assert(array_key_exists($this->vat_code, self::VAT_CODES));
 
-		$this->assert(preg_match('!^\d+(?:\.\d{1,2})?$!', $this->vat_rate), 'Taux de TVA invalide : ' . $this->vat_rate);
-		$this->assert(preg_match('!^\d+(?:\.\d{1,10})?$!', $this->quantity), 'Quantité invalide : ' . $this->quantity);
+		$this->assert(preg_match('!^\d+(?:\.\d{1,4})?$!', $this->vat_rate), 'Taux de TVA invalide : ' . $this->vat_rate);
+		// BR-FR-DEC-02  Format des quantités numériques (max 19 caractères, 4 décimales, séparateur « . »
+		$this->assert(preg_match('!^\d+(?:\.\d{1,4})?$!', $this->quantity), 'Quantité invalide (max. 4 décimales) : ' . $this->quantity);
 		$this->assert(preg_match('!^\d+(?:\.\d{1,10})?$!', $this->price), 'Prix unitaire invalide : ' . $this->price);
 
 		$this->assert(array_key_exists($this->unit, self::UNITS), 'Unité inconnue : ' . $this->unit);
 	}
 
-	public function importForm(?array $source = null)
+	public function importForm(?array $source = null): void
 	{
 		$source ??= $_POST;
 
@@ -128,7 +130,7 @@ class Line extends Entity
 			}
 		}
 
-		return parent::importForm($source);
+		parent::importForm($source);
 	}
 
 	public function getVATAmount(): string
@@ -151,7 +153,7 @@ class Line extends Entity
 		return Money::round2(Money::calc($this->getNetTotal(), '+', $this->getVATAmount()));
 	}
 
-	public function save(bool $selfcheck = true): bool
+	protected function beforeSelfCheck(): void
 	{
 		if (!$this->vat_rate) {
 			$this->set('vat_code', self::VAT_EXEMPTION_CODE);
@@ -166,8 +168,11 @@ class Line extends Entity
 			$number++;
 			$this->set('number', $number);
 		}
+	}
 
-		return parent::save($selfcheck);
+	protected function afterDelete(): void
+	{
+		$this->invoice()->updateTotal();
 	}
 
 	public function saveAndUpdateInvoice(): bool

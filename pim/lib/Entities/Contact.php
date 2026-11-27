@@ -37,6 +37,20 @@ class Contact extends Entity
 	protected DateTime $updated;
 	protected bool $archived = false;
 
+	const FORM_PROPERTIES = [
+		'first_name',
+		'last_name',
+		'title',
+		'mobile_phone',
+		'phone',
+		'address',
+		'email',
+		'web',
+		'notes',
+		'birthday',
+		'archived',
+	];
+
 	protected ?string $_photo = null;
 	protected bool $_has_photo;
 
@@ -51,20 +65,17 @@ class Contact extends Entity
 		$this->assert(!isset($this->last_name) || mb_strlen(trim($this->first_name)), 'Le nom est vide');
 	}
 
-	public function save(bool $selfcheck = true): bool
+	protected function beforeSelfCheck(): void
 	{
-		$exists = $this->exists();
-
-		if (!$exists && !isset($this->uri)) {
+		if (!$this->exists() && !isset($this->uri)) {
 			$this->set('uri', md5(random_bytes(16)));
 		}
 
-		if ($this->isModified() || $this->_photo) {
-			$this->set('updated', new \DateTime);
-		}
+		$this->set('updated', new \DateTime);
+	}
 
-		$r = parent::save($selfcheck);
-
+	protected function afterSave(array $modified): void
+	{
 		if ($this->_photo) {
 			$db = DB::getInstance();
 			$db->preparedQuery('REPLACE INTO plugin_pim_contacts_photos (id, photo) VALUES (?, zeroblob(?));', $this->id(), strlen($this->_photo));
@@ -76,16 +87,12 @@ class Contact extends Entity
 			$this->_photo = null;
 		}
 
-		ChangesTracker::record($this->id_user, 'contact', $this->uri, $exists ? ChangesTracker::MODIFIED : ChangesTracker::ADDED);
-		return $r;
+		ChangesTracker::record($this->id_user, 'contact', $this->uri, $this->exists() ? ChangesTracker::MODIFIED : ChangesTracker::ADDED);
 	}
 
-	public function delete(): bool
+	protected function afterDelete(): void
 	{
-		$id = $this->id();
-		$r = parent::delete();
 		ChangesTracker::record($this->id_user, 'contact', $this->uri, ChangesTracker::DELETED);
-		return $r;
 	}
 
 	public function deletePhoto(): void
@@ -106,7 +113,7 @@ class Contact extends Entity
 		try {
 			$i = new Image;
 			$i->openFromPath($file['tmp_name']);
-			$i->cropResize(200, 200);
+			$i->cropResize(256, 256);
 		}
 		catch (\UnexpectedValueException $e) {
 			throw new UserException('Cet format d\'image n\'est pas supporté.', 0, $e);
@@ -160,17 +167,6 @@ class Contact extends Entity
 		}
 
 		return 'data:image/webp;base64,' . base64_encode($photo);
-	}
-
-	public function importForm(?array $source = null)
-	{
-		$source ??= $_POST;
-
-		if (isset($source['archived_present'])) {
-			$source['archived'] = !empty($source['archived']);
-		}
-
-		parent::importForm($source);
 	}
 
 	public function getFullName(): string
@@ -243,6 +239,12 @@ class Contact extends Entity
 			return $value;
 		}
 		elseif ($type === 'BINARY') {
+			// Some VCF files have an external URL for the photo, we don't accept this
+			if (isset($p->lineString)
+				&& false !== preg_match('!https?://!', $p->lineString)) {
+				return null;
+			}
+
 			return $value;
 		}
 		else {

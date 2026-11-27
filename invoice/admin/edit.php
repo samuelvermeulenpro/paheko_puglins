@@ -16,7 +16,7 @@ Session::getInstance()->requireAccess(Session::SECTION_ACCOUNTING, Session::ACCE
 require __DIR__ . '/_inc.php';
 
 if (!Clients::countActiveClients()) {
-	Utils::redirect('!p/invoice/clients/edit.php?msg=CREATE');
+	Utils::redirect(sprintf('!p/invoice/clients/edit.php?msg=CREATE&from=%s', rawurlencode($_GET['type'] ?? '')));
 }
 
 if (isset($_GET['id'])) {
@@ -46,7 +46,7 @@ else {
 
 	$invoice = new Invoice;
 	$invoice->type = $type;
-	$invoice->date_expiry = new \KD2\DB\Date('+1 month');
+	$invoice->due_date = new \KD2\DB\Date('+1 month');
 
 	if ($invoice->isQuote()) {
 		$title = 'Nouveau devis';
@@ -64,7 +64,12 @@ $form->runIf('save', function () use ($invoice) {
 	Utils::redirectParent('!p/invoice/details.php?id=' . $invoice->id());
 }, $csrf_key);
 
+$types = [
+	$invoice::TYPE_INVOICE => 'Facture normale',
+	$invoice::TYPE_SELF_BILLING => 'Auto-facturation',
+];
+
 $tpl->assign('now', new \DateTime);
-$tpl->assign(compact('invoice', 'title', 'csrf_key'));
+$tpl->assign(compact('invoice', 'title', 'csrf_key', 'types'));
 
 $tpl->display(PLUGIN_ROOT . '/templates/edit.tpl');

@@ -7,7 +7,7 @@ const TABULA_URL = 'https://github.com/tabulapdf/tabula-java/releases/download/v
 $tabula_path = SHARED_CACHE_ROOT . '/tabula.jar';
 
 if (!file_exists($tabula_path)) {
-	if (!Utils::quick_exec('which java')) {
+	if (!Exec::shell('which java')) {
 		throw new UserException('Java n\'est pas disponible');
 	}
 
@@ -62,19 +62,14 @@ $form->runIf('load', function () use ($tabula_path) {
 	foreach ($files as $file) {
 		putenv('LC_ALL=fr_FR.UTF-8');
 		$command = sprintf('java -jar %s -g -l -p all %s', escapeshellarg($tabula_path), escapeshellarg($file));
-		$csv = '';
 
-		$stderr = '';
+		$e = new Exec($command, 10);
+		$r = $e->run();
 
-		$r = Utils::exec($command, 10, null, function (string $l) use (&$csv) {
-			$csv .= $l;
-		}, function(string $l) use (&$stderr) {
-			$stderr .= $l;
-		});
-
+		$csv = $e->getStdout();
 
 		if ($r) {
-			throw new \RuntimeException(sprintf("Tabula execution failed (%s):\n%s", $command, $stderr));
+			throw new \RuntimeException(sprintf("Tabula execution failed (%s):\n%s", $command, $e->getStderr()));
 		}
 
 		if (empty($csv)) {

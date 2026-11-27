@@ -2,11 +2,15 @@
 
 Les factures sont sérialisées en interne dans un format JSON proche du standard EN 16931. Le format est identique à la sérialisation effectuée par SuperPDP dans son modèle `en_invoice`: <https://www.superpdp.tech/openapi/#superpdp/model/en_invoice>
 
-Les devis sont stockés de la même manière mais avec le type 231 (Quotation). Ils ne peuvent alors être envoyés aux plateformes PDP/Peppol qui ne les supportent pas.
+Les devis sont stockés de la même manière mais avec le type 231 (Quotation). Ils ne peuvent alors être envoyés aux plateformes PDP/Peppol qui ne les supportent pas, mais c'est plus simple d'avoir le même format pour tous les documents.
 
 Quand une facture ou un devis est en statut `draft` (brouillon), le champ "content" est NULL et la facture est séralisée en JSON à la volée.
 
 Une fois que la facture est validée, la sérialisation est stockée dans le champ "content", et ne peut plus être modifiée.
+
+## Stockage des montants
+
+Les factures autorisant des prix de produit et des quantités sur plus de deux décimales, les montants sont stockés sous forme de chaînes de caractère du type `42.002`. Les calculs sont ensuite réalisés de manière "safe" par la classe `KD2\Office\Money`. C'est différent de la pratique habituelle de Paheko de stocker les montants sous forme d'entiers avec 2 décimales inclues.
 
 # Export des factures
 

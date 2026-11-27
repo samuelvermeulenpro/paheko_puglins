@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS plugin_invoice_clients (
 	id INTEGER NOT NULL PRIMARY KEY,
+	id_user INTEGER NULL REFERENCES users (id) ON DELETE SET NULL,
 	archived INTEGER NOT NULL DEFAULT 0,
 	name TEXT NOT NULL,
 	country TEXT NOT NULL,
@@ -11,6 +12,10 @@ CREATE TABLE IF NOT EXISTS plugin_invoice_clients (
 	notes TEXT NULL,
 	business_number TEXT NULL,
 	vat_number TEXT NULL,
+	e_invoicing INTEGER NOT NULL DEFAULT 0,
+	electronic_address TEXT NULL,
+	self_billing INTEGER NOT NULL DEFAULT 0,
+	chorus_buyer_ref TEXT NULL,
 	created DATETIME NOT NULL CHECK (created = datetime(created)) DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -23,16 +28,17 @@ CREATE TABLE IF NOT EXISTS plugin_invoice_invoices (
 	year INTEGER NULL,
 	number INTEGER NULL,
 	label TEXT NOT NULL,
-	date_created TEXT NOT NULL CHECK (date_created = date(date_created)),
-	date_expiry TEXT NOT NULL CHECK (date_expiry = date(date_expiry)),
-	date_sent TEXT NULL CHECK (date_sent IS NULL OR date_sent = date(date_sent)), -- submittedAt in AFNOR
+	issue_date TEXT NOT NULL CHECK (issue_date = date(issue_date)),
+	due_date TEXT NOT NULL CHECK (due_date = date(due_date)),
+	sent_date TEXT NULL CHECK (sent_date IS NULL OR sent_date = date(sent_date)), -- submittedAt in AFNOR
 	status TEXT NOT NULL,
 	total INTEGER NOT NULL DEFAULT 0,
+	paid_total INTEGER NOT NULL DEFAULT 0,
 	notes TEXT NULL,
 	vat_exemption_code TEXT NULL,
 	vat_exemption_text TEXT NULL,
 	buyer_ref TEXT NULL, -- Buyer reference (Factur-X: code du service exécutant)
-	contract_reference TEXT NULL, -- Factur-X : Numéro d'engagement
+	purchase_order_reference TEXT NULL, -- Factur-X : Numéro d'engagement
 	operation_type TEXT NULL,
 	content TEXT NULL, -- Content of generated invoice (JSON/EN16931 serialization), NULL if it's a draft
 	provider_id TEXT NULL, -- ID returned by provider for this invoice (flowId in AFNOR)
@@ -60,3 +66,44 @@ CREATE TABLE IF NOT EXISTS plugin_invoice_lines (
 	vat_rate TEXT NOT NULL,
 	vat_code TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS plugin_invoice_received (
+	id INTEGER NOT NULL PRIMARY KEY,
+	id_transaction INTEGER NULL REFERENCES acc_transactions (id) ON DELETE SET NULL,
+	uuid TEXT NOT NULL,
+	type INTEGER NOT NULL,
+	status TEXT NOT NULL,
+	reject_code TEXT NULL,
+	number TEXT NOT NULL,
+	total INTEGER NOT NULL,
+	amount_due INTEGER NOT NULL,
+	person_name TEXT NULL,
+	person_id TEXT NULL,
+	issue_date TEXT NOT NULL CHECK (issue_date = date(issue_date)),
+	due_date TEXT NULL CHECK (due_date = date(due_date)),
+	provider_name TEXT NULL,
+	provider_id TEXT NULL,
+	content TEXT NOT NULL,
+	format TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_invoice_received_provider ON plugin_invoice_received (provider_name, provider_id);
+
+CREATE TABLE IF NOT EXISTS plugin_invoice_events (
+	id INTEGER NOT NULL PRIMARY KEY,
+	id_invoice INTEGER NULL REFERENCES plugin_invoice_invoices (id) ON DELETE CASCADE,
+	id_received_invoice INTEGER NULL REFERENCES plugin_invoice_received (id) ON DELETE CASCADE,
+	created DATETIME NOT NULL CHECK (created = datetime(created)),
+	provider_name TEXT NULL,
+	provider_id TEXT NULL,
+	provider_invoice_id TEXT NULL,
+	code TEXT NULL,
+	description TEXT NULL,
+	reason TEXT NULL,
+	data TEXT NULL,
+	CHECK (id_invoice IS NOT NULL OR id_received_invoice IS NOT NULL)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_invoice_events_provider ON plugin_invoice_events(provider_name, provider_id);
+CREATE INDEX IF NOT EXISTS plugin_invoice_events_id_invoice ON plugin_invoice_events(id_invoice);
+CREATE INDEX IF NOT EXISTS plugin_invoice_events_id_received_invoice ON plugin_invoice_events(id_received_invoice);

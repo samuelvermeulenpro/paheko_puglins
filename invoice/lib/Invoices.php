@@ -3,6 +3,7 @@
 namespace Paheko\Plugin\Invoice;
 
 use Paheko\Config;
+use Paheko\CSV;
 use Paheko\DB;
 use Paheko\DynamicList;
 use Paheko\Plugin\Invoice\Entities\Client;
@@ -45,6 +46,8 @@ class Invoices
 		'VATEX-FR-CGI295'        => 'Exonérations dans les DOM — Art. 295 CGI',
 	];
 
+	const DEFAULT_QUOTE_INFO = "Devis valable jusqu'à la date d'échéance indiquée. Toute modification de la prestation, de quelque nature que ce soit, pourra entraîner une mise à jour du devis et de son montant.\n\nPaiement à réaliser sous un mois à réception de la facture correspondante.\n\nSi ce devis vous convient, merci de nous retourner un exemplaire signé.";
+
 	static public function getTypeLabel(int $code): string
 	{
 		return Invoice::TYPES[$code] ?? 'Facture';
@@ -58,6 +61,11 @@ class Invoices
 	static public function count(int $type): int
 	{
 		return DB::getInstance()->count(Invoice::TABLE, 'type = ? AND status != ?', $type, Invoice::STATUS_DRAFT);
+	}
+
+	static public function iterate(): \Generator
+	{
+		return EM::getInstance(Invoice::class)->iterate('SELECT * FROM @TABLE;');
 	}
 
 	static public function getLine(int $id): ?Line
@@ -75,9 +83,16 @@ class Invoices
 			'number' => [
 				'label' => 'Numéro',
 			],
-			'date_created' => [
+			'issue_date' => [
 				'label' => 'Date',
-				'order' => 'date_created %s, id %1$s',
+				'order' => 'issue_date %s, id %1$s',
+			],
+			'sent_date' => [
+				'label' => 'Envoyé depuis…',
+				'order' => 'sent_date %s, id %1$s',
+			],
+			'sent_date_days' => [
+				'select' => 'julianday(\'now\') - julianday(sent_date)'
 			],
 			'label' => [
 				'label' => 'Objet',
@@ -86,12 +101,12 @@ class Invoices
 				'label' => 'Client',
 				'select' => 'c.name',
 			],
-			'status' => [
-				'label' => 'Statut',
-			],
 			'total' => [
 				'label' => 'Total',
 				'class' => 'money',
+			],
+			'status' => [
+				'label' => 'Statut',
 			],
 			'year' => [],
 		];
@@ -112,17 +127,27 @@ class Invoices
 			unset($columns['status']);
 		}
 
+		if (!$type
+			|| !in_array($status, [Invoice::STATUS_AWAITING_PAYMENT, Invoice::STATUS_AWAITING_REFUND, Invoice::STATUS_AWAITING_VALIDATION])) {
+			unset($columns['sent_date']);
+			unset($columns['sent_date_days']);
+		}
+
 		$tables = sprintf('%s AS i INNER JOIN %s AS c ON c.id = i.id_client', Invoice::TABLE, Client::TABLE);
 
 		$list = new DynamicList($columns, $tables, $conditions);
-		$list->orderBy('date_created', true);
+		$list->orderBy('issue_date', true);
 		$list->setParameters($params);
 
-		$list->setModifier(function (&$row) {
-			$row->type_label = Invoice::TYPES[$row->type ?? ''] ?? null;
-			$row->status_label = Invoice::STATUSES[$row->status];
-			$row->status_color = Invoice::STATUSES_COLORS[$row->status];
+		$list->setModifier(function (&$row) use ($type, $status) {
+			$row->type_label = Invoice::TYPES[$row->type ?? $type] ?? null;
+			$row->status_label = Invoice::STATUSES[$row->type ?? $type][$row->status ?? $status];
+			$row->status_color = Invoice::STATUSES_COLORS[$row->status ?? $status];
 			$row->number = isset($row->type, $row->number, $row->year) ? self::getInvoiceReference($row->type, $row->year, $row->number) : null;
+
+			if (isset($row->sent_date)) {
+				$row->sent_date_status = $row->sent_date_days >= 90 ? 'red' : ($row->sent_date_days >= 30 ? 'orange' : 'green');
+			}
 		});
 
 		return $list;
@@ -131,5 +156,40 @@ class Invoices
 	static public function getInvoiceReference(int $type, int $year, int $number): string
 	{
 		return sprintf('%s-%d-%d', Invoice::TYPES_PREFIXES[$type], $year, $number);
+	}
+
+	static public function filterObject(\stdClass $o): \stdClass
+	{
+		foreach ($o as $key => $value) {
+			if (null === $value) {
+				unset($o->$key);
+			}
+			elseif (is_object($value)) {
+				$value = self::filterObject($value);
+			}
+		}
+
+		return $o;
+	}
+
+	static public function getRejectReasons(): array
+	{
+		$out = [];
+		$csv = CSV::readAsArray(__DIR__ . '/../models/afnor_reasons.csv');
+
+		$reasons = [];
+
+		foreach ($csv as $row) {
+			$row = array_map('trim', $row);
+			$row = ['code' => $row[0], 'label' => $row[1], 'help' => $row[2]];
+			$reasons[$row['code']] = $row;
+		}
+
+		// Make reasons appear in the order we chose
+		foreach (Invoice::REJECT_CODES as $code) {
+			$out[] = $reasons[$code];
+		}
+
+		return $out;
 	}
 }

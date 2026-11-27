@@ -6,10 +6,7 @@ use Paheko\Config;
 use Paheko\DB;
 use Paheko\DynamicList;
 use Paheko\Email\Emails;
-use Paheko\Entity;
 use Paheko\Plugins;
-use Paheko\Static_Cache;
-use Paheko\Template;
 use Paheko\UserException;
 use Paheko\Utils;
 use Paheko\Files\Files;
@@ -24,10 +21,11 @@ use stdClass;
 
 use Paheko\Plugin\Invoice\Clients;
 use Paheko\Plugin\Invoice\Invoices;
+use Paheko\Plugin\Invoice\Provider;
 
-use const Paheko\STATIC_CACHE_ROOT;
+use const Paheko\{CACHE_ROOT};
 
-class Invoice extends Entity
+class Invoice extends AbstractInvoice
 {
 	const TABLE = 'plugin_invoice_invoices';
 
@@ -39,11 +37,12 @@ class Invoice extends Entity
 	protected ?int $year = null;
 	protected ?int $number = null;
 	protected string $label;
-	protected Date $date_created;
-	protected ?Date $date_expiry = null;
-	protected ?Date $date_sent = null;
+	protected Date $issue_date;
+	protected ?Date $due_date = null;
+	protected ?Date $sent_date = null;
 	protected string $status = 'draft';
 	protected int $total = 0;
+	protected int $paid_total = 0;
 	protected ?string $notes = null;
 
 	/**
@@ -59,14 +58,16 @@ class Invoice extends Entity
 	protected ?string $vat_exemption_text = null;
 
 	/**
+	 * BT-10
 	 * Buyer reference (Factur-X: code du service exécutant)
 	 */
 	protected ?string $buyer_ref = null;
 
 	/**
-	 * Factur-X : Numéro d'engagement (IssuerAssignedID)
+	 * BT-13
+	 * Factur-X/Chorus Pro : Numéro d'engagement (IssuerAssignedID)
 	 */
-	protected ?string $contract_reference = null;
+	protected ?string $purchase_order_reference = null;
 
 	/**
 	 * France: type d'opération
@@ -81,31 +82,28 @@ class Invoice extends Entity
 	protected ?string $provider_name = null;
 	protected ?string $provider_id = null;
 
+	const FORM_PROPERTIES = [
+		'id_client',
+		'type',
+		'label',
+		'issue_date',
+		'due_date',
+		'notes',
+		'vat_exemption_code',
+		'vat_exemption_text',
+		'buyer_ref',
+		'purchase_order_reference',
+		'operation_type',
+		'paid_total',
+	];
+
 	protected Client $_client;
 	protected ?Invoice $_invoice = null;
-
-	const TYPE_QUOTE = 231;
-	const TYPE_INVOICE = 380;
-	const TYPE_CREDIT = 381;
-	//const TYPE_CORRECTION = 384;
-
-	/**
-	 * Factur-X (BT-3) only allows some codes, not all of them!
-	 * @see https://service.unece.org/trade/untdid/d99a/uncl/uncl1001.htm
-	 * @see https://api.agicap.com/guides/einvoicing
-	 */
-	const TYPES = [
-		self::TYPE_QUOTE => 'Devis',
-		self::TYPE_INVOICE => 'Facture',
-		self::TYPE_CREDIT => 'Avoir', // Avoir : quand la facture d'origine a déjà été payée
-		//self::TYPE_CORRECTION => 'Facture rectificative', // rectificative : quand la facture d'origine n'a pas été payée ET qu'on ne modifie aucun montant
-		//386 => 'Facture d\'acompte',
-		//389 => 'Auto-facturation',
-	];
 
 	const TYPES_PREFIXES = [
 		self::TYPE_QUOTE   => 'DEV',
 		self::TYPE_INVOICE => 'FAC',
+		self::TYPE_SELF_BILLING => 'FAC',
 		self::TYPE_CREDIT  => 'AV',
 	];
 
@@ -121,10 +119,6 @@ class Invoice extends Entity
 		'S1' => 'Prestations de service',
 	];
 
-	/**
-	 * Quote state life: draft, awaiting_send, awaiting_validation, then 'accepted' or 'cancelled'
-	 * Invoice: draft, awaiting_send, awaiting_payment, paid
-	 */
 	const STATUS_DRAFT = 'draft';
 	const STATUS_AWAITING_SEND = 'awaiting_send';
 	const STATUS_AWAITING_VALIDATION = 'awaiting_validation';
@@ -133,31 +127,57 @@ class Invoice extends Entity
 	const STATUS_PAID = 'paid';
 	const STATUS_REFUNDED = 'refunded';
 	const STATUS_CANCELLED = 'cancelled';
+	const STATUS_ERROR = 'error';
 	const STATUS_ACCEPTED = 'accepted';
 
-	const STATUSES = [
-		self::STATUS_DRAFT => 'Brouillon',
-		self::STATUS_AWAITING_SEND => 'À envoyer',
-		self::STATUS_AWAITING_VALIDATION => 'À valider',
-		self::STATUS_AWAITING_PAYMENT => 'À payer',
-		self::STATUS_AWAITING_REFUND => 'Remboursement en attente',
-		self::STATUS_PAID => 'Payé',
-		self::STATUS_REFUNDED => 'Remboursé',
-		self::STATUS_CANCELLED => 'Annulé',
-		self::STATUS_ACCEPTED => 'Accepté',
+	const STATUSES_COLORS = [
+		self::STATUS_DRAFT => 'tan',
+		self::STATUS_AWAITING_SEND => 'greyblue',
+		self::STATUS_AWAITING_VALIDATION => 'purple',
+		self::STATUS_AWAITING_PAYMENT => 'purple',
+		self::STATUS_AWAITING_REFUND => 'purple',
+		self::STATUS_PAID => 'green',
+		self::STATUS_REFUNDED => 'green',
+		self::STATUS_CANCELLED => 'grey',
+		self::STATUS_ERROR => 'red',
+		self::STATUS_ACCEPTED => 'green',
 	];
 
-	const STATUSES_COLORS = [
-		self::STATUS_DRAFT => 'darkgray',
-		self::STATUS_AWAITING_SEND => 'purple',
-		self::STATUS_AWAITING_VALIDATION => 'darkorange',
-		self::STATUS_AWAITING_PAYMENT => 'darkred',
-		self::STATUS_AWAITING_REFUND => 'darkred',
-		self::STATUS_PAID => 'darkgreen',
-		self::STATUS_REFUNDED => 'darkgreen',
-		self::STATUS_CANCELLED => 'black',
-		self::STATUS_ACCEPTED => 'darkgreen',
+	// Invoice state life: draft, awaiting_send, awaiting_payment / cancelled / error, paid
+	const STATUSES_INVOICE = [
+		self::STATUS_DRAFT => 'Brouillon',
+		self::STATUS_AWAITING_SEND => 'À envoyer',
+		self::STATUS_AWAITING_PAYMENT => 'En attente de paiement',
+		self::STATUS_PAID => 'Payée',
+		self::STATUS_CANCELLED => 'Annulée',
+		self::STATUS_ERROR => 'Erreur',
 	];
+
+	const STATUSES = [
+		// Quote state life: draft, awaiting_send, awaiting_validation, then 'accepted' or 'cancelled'
+		self::TYPE_QUOTE => [
+			self::STATUS_DRAFT => 'Brouillon',
+			self::STATUS_AWAITING_SEND => 'À envoyer',
+			self::STATUS_AWAITING_VALIDATION => 'À valider',
+			self::STATUS_CANCELLED => 'Annulé',
+			self::STATUS_ACCEPTED => 'Accepté',
+		],
+		self::TYPE_INVOICE => self::STATUSES_INVOICE,
+		self::TYPE_SELF_BILLING => self::STATUSES_INVOICE,
+		// Credit (avoir) state life: draft, awaiting_send, awaiting_refund, refunded / cancelled / error
+		self::TYPE_CREDIT => [
+			self::STATUS_DRAFT => 'Brouillon',
+			self::STATUS_AWAITING_SEND => 'À envoyer',
+			self::STATUS_AWAITING_REFUND => 'À rembourser',
+			self::STATUS_REFUNDED => 'Remboursé',
+			self::STATUS_CANCELLED => 'Annulé',
+			self::STATUS_ERROR => 'Erreur',
+		],
+	];
+
+	const PAYMENTS_JOIN = 'acc_transactions t
+		INNER JOIN plugin_invoice_payments p ON p.id_transaction = t.id
+		INNER JOIN acc_transactions_lines l ON l.id_transaction = t.id';
 
 	public function selfCheck(): void
 	{
@@ -168,14 +188,14 @@ class Invoice extends Entity
 		$this->assert(mb_strlen(trim($this->label)) <= 500, 'Le libellé doit faire au maximum 500 caractères');
 		$this->assert(!isset($this->description) || mb_strlen(trim($this->description)) <= 10000, 'La description doit faire au maximum 10.000 caractères');
 
-		$this->assert($this->date_expiry > $this->date_created, 'La date d\'échéance doit être après la date d\'émission');
+		$this->assert($this->due_date > $this->issue_date, 'La date d\'échéance doit être après la date d\'émission');
 
 		if ($this->number && $this->exists()) {
 			$this->assert(!$db->test(self::TABLE, 'id != ? AND type = ? AND year = ? AND number = ?',
 				$this->id(), $this->type, $this->year, $this->number));
 		}
 		elseif ($this->number) {
-			$this->assert(!$db->test(self::TABLE, 'type = ? AND strftime(\'%Y\', date_created) = ? AND number = ?',
+			$this->assert(!$db->test(self::TABLE, 'type = ? AND strftime(\'%Y\', issue_date) = ? AND number = ?',
 				$this->type, $this->year, $this->number));
 		}
 
@@ -183,19 +203,33 @@ class Invoice extends Entity
 			$this->assert(array_key_exists($this->operation_type, self::OPERATION_TYPES));
 		}
 
-		$this->assert(array_key_exists($this->type, self::TYPES));
-		$this->assert(array_key_exists($this->status, self::STATUSES));
+		// We can't handle this case for now
+		if ($this->isQuote() || $this->isCredit()) {
+			$this->assert($this->paid_total === 0);
+		}
 
+		$this->assert(array_key_exists($this->type, self::TYPES));
+		$this->assert(array_key_exists($this->status, self::STATUSES[$this->type]));
 		$this->assert(!isset($this->vat_exemption_code) || array_key_exists($this->vat_exemption_code, Invoices::VAT_EXEMPTIONS));
+
+		if ($this->type === self::TYPE_CREDIT) {
+			$this->assert($this->id_invoice && $this->invoice());
+			$this->assert($this->invoice()->type !== self::TYPE_SELF_BILLING, 'Impossible de créer un avoir pour une autofacturation');
+			$this->assert($this->invoice()->type === self::TYPE_INVOICE);
+		}
+
+		$this->assert(!isset($this->purchase_order_reference) || strlen($this->purchase_order_reference) <= 50, 'Le numéro de bon de commande ne peut faire plus de 50 caractères');
 	}
 
-	public function delete(): bool
+	protected function beforeDelete(): void
 	{
 		if (!$this->isDraft()) {
 			throw new UserException('Il n\'est pas possible de supprimer un document qui n\'est pas en brouillon');
 		}
 
-		return parent::delete();
+		if ($this->isCredit() && $this->id_invoice) {
+			throw new UserException('Il n\'est pas possible de supprimer un avoir lié à une facture.');
+		}
 	}
 
 	public function duplicate(): Invoice
@@ -210,9 +244,12 @@ class Invoice extends Entity
 		$invoice->set('content', null);
 		$invoice->set('id_invoice', null);
 		$invoice->set('id_transaction', null);
-		$invoice->set('date_sent', null);
+		$invoice->set('paid_total', 0);
 		$invoice->set('provider_id', null);
 		$invoice->set('provider_name', null);
+		$invoice->set('sent_date', null);
+		$invoice->set('issue_date', new \KD2\DB\Date);
+		$invoice->set('due_date', new \KD2\DB\Date('+1 month'));
 
 		return $invoice;
 	}
@@ -232,9 +269,50 @@ class Invoice extends Entity
 		$db->commit();
 	}
 
+	protected function beforeSelfCheck(): void
+	{
+		if (!$this->exists()
+			&& $this->client()->self_billing
+			&& $this->type === self::TYPE_INVOICE) {
+			$this->set('type', self::TYPE_SELF_BILLING);
+		}
+
+		// Set buyer_ref from client
+		if (!$this->exists()
+			&& !$this->buyer_ref
+			&& $this->client()->chorus_buyer_ref) {
+			$this->set('buyer_ref', $this->client()->chorus_buyer_ref);
+		}
+	}
+
+	public function getCountType(): int
+	{
+		// Self-billing has the same numbering prefix as regular invoices
+		if ($this->isSelfBilling()) {
+			return self::TYPE_INVOICE;
+		}
+
+		return $this->type;
+	}
+
+	public function isSellerOrg(): bool
+	{
+		return !$this->isSelfBilling();
+	}
+
 	public function isQuote(): bool
 	{
 		return $this->type === self::TYPE_QUOTE;
+	}
+
+	public function isCredit(): bool
+	{
+		return $this->type === self::TYPE_CREDIT;
+	}
+
+	public function isSelfBilling(): bool
+	{
+		return $this->type === self::TYPE_SELF_BILLING;
 	}
 
 	public function isDraft(): bool
@@ -245,6 +323,33 @@ class Invoice extends Entity
 	public function canEdit(): bool
 	{
 		return $this->status === self::STATUS_DRAFT;
+	}
+
+	public function canDelete(): bool
+	{
+		if (!$this->isDraft()) {
+			return false;
+		}
+
+		if ($this->id_invoice) {
+			// Il n'est pas possible de supprimer un avoir, une facture ou un devis lié à une facture.
+			return false;
+		}
+
+		return true;
+	}
+
+	public function canCancel(): bool
+	{
+		if ($this->status === self::STATUS_CANCELLED) {
+			return false;
+		}
+
+		if ($this->status === self::STATUS_ERROR) {
+			return false;
+		}
+
+		return true;
 	}
 
 	public function canPay(): bool
@@ -277,12 +382,20 @@ class Invoice extends Entity
 
 	public function getStatusLabel(): string
 	{
-		return self::STATUSES[$this->status];
+		return self::STATUSES[$this->type][$this->status];
 	}
 
 	public function getStatusColor(): string
 	{
 		return self::STATUSES_COLORS[$this->status];
+	}
+
+	public function getDueAmount(): int
+	{
+		$due_at_issue = $this->total - $this->paid_total;
+		// FIXME $paid_after = $this->getPaymentsTotal();
+		// $total = $due_at_issue - $paid_after;
+		return $due_at_issue;
 	}
 
 	/**
@@ -309,20 +422,32 @@ class Invoice extends Entity
 		return [$this->id_client => $this->client()->name];
 	}
 
-	public function validate(int $number = 1): void
+	public function validate(int $number = 1, bool $save = true): void
 	{
 		if (!$this->isDraft()) {
 			throw new \LogicException('Cannot validate a non-draft');
 		}
 
 		$db = DB::getInstance();
+		$this->assert($db->test(Line::TABLE, 'id_invoice = ?', $this->id()), 'Aucune ligne dans le document');
 
 		if (!$this->isQuote()) {
 			$config = Config::getInstance();
-			$this->assert(!empty($config->org_address), 'L\'adresse de votre organisation n\'est pas renseignée.');
+			$help_suffix = ' Vous pouvez l\'indiquer dans le menu Configuration.';
+			$this->assert(!empty($config->org_address), 'L\'adresse de votre organisation n\'est pas renseignée.' . $help_suffix);
+			$this->assert(!empty($config->org_post_code), 'Le code postal de votre organisation n\'est pas renseigné.' . $help_suffix);
+			$this->assert(!empty($config->org_city), 'La ville de votre organisation n\'est pas renseignée.' . $help_suffix);
+
+			$this->assert($this->paid_total <= $this->total, 'Le montant déjà payé doit être inférieur ou égal au total de la facture. Merci de corriger le montant déjà payé en modifiant la facture.');
 
 			if ($this->client()->requiresEInvoicing()) {
-				$this->assert(!empty($config->org_business_number), 'Votre organisation n\'a indiqué aucun numéro d\'entreprise (SIREN) dans la configuration générale.');
+				$this->assert(!empty($config->org_business_number), 'Votre organisation n\'a pas de numéro d\'entreprise (SIRET).' . $help_suffix);
+
+				if ($this->client()->getInvoicingCountry() === 'FR') {
+					$this->assert(isset($this->operation_type), 'Merci d\'indiquer la nature de la facture');
+					$this->assert(array_key_exists($this->operation_type, self::OPERATION_TYPES), 'Nature de la facture invalide : ' . $this->operation_type);
+					$this->assert(strlen($config->org_business_number) === 14, 'Merci d\'indiquer le numéro de SIRET dans la configuration générale, sans ça les factures Chorus Pro ne pourront pas fonctionner.');
+				}
 			}
 
 			if ($db->test(Line::TABLE, 'id_invoice = ? AND vat_code = ?', $this->id(), Line::VAT_EXEMPTION_CODE)) {
@@ -331,7 +456,7 @@ class Invoice extends Entity
 			}
 		}
 
-		$year = (int) $this->date_created->format('Y');
+		$year = (int) $this->issue_date->format('Y');
 		$new_number = (int) $db->firstColumn('SELECT MAX(number) FROM ' . self::TABLE . ' WHERE type = ? AND year = ? AND status != ?;', $this->type, $year, self::STATUS_DRAFT);
 
 		if ($new_number) {
@@ -344,8 +469,21 @@ class Invoice extends Entity
 		$this->set('number', $new_number);
 		$this->set('year', $year);
 		$this->set('status', self::STATUS_AWAITING_SEND);
-		$this->set('content', $this->exportForInvoice());
-		$this->saveOnly(['number', 'status', 'content', 'year']);
+
+		$export = $this->exportForInvoice();
+
+		// Validate JSON schema, just for basic sanity check
+		if ($this->client()->e_invoicing
+			&& !$this->isQuote()) {
+			$this->validateInvoiceSchema($export);
+		}
+
+		$this->set('content', $export);
+
+		if ($save) {
+			$this->saveOnly(['number', 'status', 'content', 'year']);
+			$this->addEventMessage('Validation');
+		}
 	}
 
 	public function getReference(): ?string
@@ -358,6 +496,31 @@ class Invoice extends Entity
 	}
 
 	public function markAsSent(): void
+	{
+		$this->setSentStatus();
+		$this->set('sent_date', new Date);
+		$this->saveOnly(['status', 'sent_date']);
+
+		$this->addEventMessage('Marqué comme envoyé');
+	}
+
+	/**
+	 * Return TRUE if invoice can be manually marked as sent
+	 */
+	public function canMarkAsSent(): bool
+	{
+		// Invoice cannot be marked as sent, if it requires e-invoicing
+		// and we have a configured provider
+		if (!$this->isQuote()
+			&& $this->client()->requiresEInvoicing()
+			&& Provider::name()) {
+			return false;
+		}
+
+		return $this->status === self::STATUS_AWAITING_SEND;
+	}
+
+	protected function setSentStatus(): void
 	{
 		if ($this->status !== self::STATUS_AWAITING_SEND) {
 			throw new \LogicException('Cannot mark as sent: ' . $this->status);
@@ -374,8 +537,32 @@ class Invoice extends Entity
 		}
 
 		$this->set('status', $status);
-		$this->set('date_sent', new Date);
-		$this->saveOnly(['status', 'date_sent']);
+	}
+
+	public function sendToProvider(): void
+	{
+		if ($this->isQuote()) {
+			throw new \LogicException('Cannot send quotes');
+		}
+
+		if ($this->status !== self::STATUS_AWAITING_SEND) {
+			throw new \LogicException('Cannot mark as sent: ' . $this->status);
+		}
+
+		$p = Provider::get();
+
+		if (!$p) {
+			throw new \LogicException('No provider is configured');
+		}
+
+		$data = $p->send($this);
+		$this->setSentStatus();
+		$this->set('provider_id', $data->id);
+		$this->set('provider_name', Provider::name());
+		$this->set('sent_date', $data->date);
+		$this->saveOnly(['status', 'sent_date', 'provider_id', 'provider_name']);
+
+		$this->addEventMessage('Facture envoyée à ' . Provider::name());
 	}
 
 	public function sendEmail(): void
@@ -393,7 +580,8 @@ class Invoice extends Entity
 		$html = $this->exportAs('html');
 		$facturx = $this->createFacturX($xml, $html);
 
-		$file = Files::createFromString(File::CONTEXT_ATTACHMENTS . '/invoice/' . $this->getReference() . '.pdf', $facturx);
+		$path = sprintf('%s/%s/%s.pdf', File::CONTEXT_ATTACHMENTS, sha1(random_bytes(10)), $this->getReference());
+		$file = Files::createFromString($path, $facturx);
 
 		unset($xml, $facturx);
 
@@ -402,9 +590,21 @@ class Invoice extends Entity
 			'content_html' => $html,
 		]);
 
-		if ($this->status === self::STATUS_AWAITING_SEND) {
+		$this->addEventMessage('Facture envoyée au client par e-mail');
+
+		if ($this->canMarkAsSent()) {
 			$this->markAsSent();
 		}
+	}
+
+	public function addEventMessage(string $message)
+	{
+		$event = new Event;
+		$event->id_invoice = $this->id();
+		$event->created = new \DateTime();
+		$event->code = null;
+		$event->description = $message;
+		$event->save();
 	}
 
 	public function markAsPaid(): void
@@ -419,6 +619,7 @@ class Invoice extends Entity
 
 		$this->set('status', self::STATUS_PAID);
 		$this->saveOnly(['status']);
+		$this->addEventMessage('Facture marquée comme payée');
 	}
 
 	public function markAsUnpaid(): void
@@ -433,6 +634,7 @@ class Invoice extends Entity
 
 		$this->set('status', self::STATUS_AWAITING_PAYMENT);
 		$this->saveOnly(['status']);
+		$this->addEventMessage('Facture marquée comme à payer');
 	}
 
 	public function markAsRefunded(): void
@@ -447,6 +649,7 @@ class Invoice extends Entity
 
 		$this->set('status', self::STATUS_REFUNDED);
 		$this->saveOnly(['status']);
+		$this->addEventMessage('Avoir marqué comme remboursé');
 	}
 
 	/**
@@ -454,37 +657,72 @@ class Invoice extends Entity
 	 */
 	public function cancel(): ?Invoice
 	{
-		if ($this->type === self::TYPE_CREDIT) {
-			throw new \LogicException('Cannot cancel a credit note');
+		if (!$this->canCancel()) {
+			throw new \LogicException('Cannot cancel this invoice');
 		}
-
 
 		$new = null;
 		$db = DB::getInstance();
 		$db->begin();
 
-		if ($this->type === self::TYPE_INVOICE
-			&& in_array($this->status, [self::STATUS_AWAITING_PAYMENT, self::STATUS_PAID], true)) {
-			$new = $this->duplicate();
-			$new->set('type', self::TYPE_CREDIT);
-			$new->set('date_created', new Date);
-			$new->set('label', 'Avoir pour la facture ' . $this->getReference());
-			$new->set('id_invoice', $this->id());
-			$new->saveAsCopyOf($this, true);
+		if ($this->canCreateCredit()) {
+			$new = $this->createCredit();
 		}
 
 		$this->set('status', self::STATUS_CANCELLED);
 		$this->saveOnly(['status']);
+		$this->addEventMessage('Annulation');
 
 		$db->commit();
 
 		return $new;
 	}
 
+	public function canCreateCredit(): bool
+	{
+		if (!$this->type === self::TYPE_INVOICE) {
+			return false;
+		}
+
+		if (!in_array($this->status, [self::STATUS_AWAITING_PAYMENT, self::STATUS_PAID], true)) {
+			return false;
+		}
+
+		$db = DB::getInstance();
+
+		// Cannot create credit if there is already one
+		if ($db->test(self::TABLE, 'id_invoice = ? AND status != ? AND status != ? AND type = ?', $this->id(), self::STATUS_CANCELLED, self::STATUS_ERROR, self::TYPE_CREDIT)) {
+			return false;
+		}
+
+		return true;
+	}
+
+	public function createCredit(): Invoice
+	{
+		if (!$this->canCreateCredit()) {
+			throw new \LogicException('Cannot create a credit for this document');
+		}
+
+		$new = $this->duplicate();
+		$new->set('type', self::TYPE_CREDIT);
+		$new->set('issue_date', new Date);
+		$new->set('paid_total', 0);
+		$new->set('label', 'Avoir pour la facture ' . $this->getReference());
+		$new->set('id_invoice', $this->id());
+		$new->saveAsCopyOf($this, true);
+		$new->addEventMessage('Création comme avoir');
+		return $new;
+	}
+
 	public function accept(): ?Invoice
 	{
 		if (!$this->isQuote()) {
-			throw new \LogicException('Cannot accept an invoice');
+			throw new \LogicException('Cannot accept an non-quote');
+		}
+
+		if ($this->status !== self::STATUS_AWAITING_VALIDATION) {
+			throw new \LogicException('Cannot accept a non-awaiting quote');
 		}
 
 		$db = DB::getInstance();
@@ -493,32 +731,38 @@ class Invoice extends Entity
 
 		$new = $this->duplicate();
 		$new->set('type', self::TYPE_INVOICE);
-		$new->set('date_created', new Date);
+		$new->set('issue_date', new Date);
 		$new->set('id_invoice', $this->id());
 		$new->saveAsCopyOf($this);
 
 		$this->set('status', self::STATUS_ACCEPTED);
-		$this->saveOnly(['status']);
+		$this->set('id_invoice', $new->id());
+		$this->saveOnly(['status', 'id_invoice']);
+		$this->addEventMessage('Devis accepté');
 
 		$db->commit();
 
 		return $new;
 	}
 
-	public function importForm(?array $source = null)
+	public function importForm(?array $source = null): void
 	{
 		$source ??= $_POST;
+
+		if (!$this->isDraft()) {
+			throw new UserException('Impossible de modifier une facture ou un devis validé.');
+			unset($source['issue_date']);
+		}
 
 		if (isset($source['client']) && is_array($source['client'])) {
 			$source['id_client'] = (int) key($source['client']);
 		}
 
-		// Some values cannot be set by the user
-		unset($source['type'], $source['status'], $source['client'], $source['id_invoice'],
-			$source['number'], $source['total'], $source['content'],
-			$source['provider_name'], $source['provider_id']);
+		if (isset($source['paid_total'])) {
+			$source['paid_total'] = Utils::moneyToInteger($source['paid_total']);
+		}
 
-		return parent::importForm($source);
+		parent::importForm($source);
 	}
 
 	public function updateTotal(): void
@@ -530,44 +774,62 @@ class Invoice extends Entity
 
 	public function getExport(): stdClass
 	{
+		if (!$this->isDraft() && null === $this->content) {
+			// Re-generate invoice body if it's missing
+			$this->set('content', $this->exportForInvoice());
+			$this->saveOnly(['content']);
+		}
+
 		return $this->content ?? $this->exportForInvoice();
 	}
 
 	/**
 	 * Return invoice line as an object ready for EN16931
+	 * @see https://synapx.fr/blog/champs-en-16931-expliques/ for codes
 	 */
 	public function exportForInvoice(): stdClass
 	{
 		$config = Config::getInstance();
-		$plugin = Plugins::getCurrent();
-
-		$is_seller_eu = in_array($config->country, Client::EU_COUNTRIES);
-
-		$seller_address = explode("\n", $config->org_address);
-		$config->currency = 'EUR'; //FIXME
+		$plugin = Plugins::get('invoice');
 
 		if (strlen($config->currency) !== mb_strlen($config->currency)
 			|| strlen($config->currency) !== 3) {
 			throw new UserException('La devise sélectionnée est invalide, merci de la modifier dans la configuration.');
 		}
 
+		$buyer = $client = $this->client()->exportForInvoice();
+		$seller = Clients::exportOrgForInvoice();
+
+		// Invert buyer and seller for auto-facturation
+		if ($this->type === self::TYPE_SELF_BILLING) {
+			$buyer = $seller;
+			$seller = $client;
+		}
+
+		$is_buyer_pro = !empty($buyer->legal_registration_identifier->value);
+
 		$out = (object) [
-			'buyer' => $this->client()->exportForInvoice(),
-			'seller' => Clients::exportOrgForInvoice(),
-			'currency_code' => $config->currency,
-			'type_code' => $this->type,
-			'issue_date' => $this->date_created->format('Y-m-d'),
-			'payment_due_date' => $this->date_expiry ? $this->date_expiry->format('Y-m-d') : null,
-			'lines' => [],
+			'buyer' => $buyer,
+			'seller' => $seller,
+			// BT-1
 			'number' => $this->getReference() ?? 'Brouillon',
+			// BT-2
+			'issue_date' => $this->issue_date->format('Y-m-d'),
+			// BT-3
+			'type_code' => $this->type,
+			// BT-5
+			'currency_code' => $config->currency,
+			// BT-9
+			'payment_due_date' => $this->due_date ? $this->due_date->format('Y-m-d') : null,
+			'lines' => [],
 			'process_control' => (object) [
-				'specification_identifier' => 'urn:cen.eu:en16931:2017',
-				'business_process_type' => $this->operation_type,
+				'specification_identifier' => 'urn:cen.eu:en16931:2017', // BT-24
+				'business_process_type' => $this->operation_type, // BT-23
 			],
-			// Référence acheteur. "Service exécutant" Code service pour Chorus Pro. Obligatoire pour les entités publiques marquées « Service obligatoire » dans Chorus Pro.
+			// BT-10 Référence acheteur. "Service exécutant" Code service pour Chorus Pro. Obligatoire pour les entités publiques marquées « Service obligatoire » dans Chorus Pro.
 			'buyer_reference' => $this->buyer_ref ?? '',
-			// Numéro commande acheteur. "Numéro d'engagement juridique" Texte libre. Pour Chorus Pro, indiquer ici le numéro d'engagement. Obligatoire pour les entités publiques marquées « Engagement obligatoire » dans Chorus Pro.
-			'contract_reference' => $this->contract_reference ?? '',
+			// BT-13 Numéro commande acheteur. "Numéro d'engagement juridique" Texte libre. Pour Chorus Pro, indiquer ici le numéro d'engagement. Obligatoire pour les entités publiques marquées « Engagement obligatoire » dans Chorus Pro.
+			'purchase_order_reference' => $this->purchase_order_reference ?? '',
 			'notes' => [
 				(object) [
 					'subject_code' => 'AAI',
@@ -576,10 +838,17 @@ class Invoice extends Entity
 			],
 		];
 
-		if (!$this->isQuote()
+		// Force Peppol values for countries outside of France (BT-23/BT-24), or if document is not a regular invoice
+		if ($seller->postal_address->country_code !== 'FR'
+			|| !$out->process_control->business_process_type) {
+			$out->process_control->specification_identifier = 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0';
+			$out->process_control->business_process_type = 'urn:fdc:peppol.eu:2017:poacc:billing:01:1.0';
+		}
+
+		if (!$this->isSelfBilling()
 			&& (!empty($plugin->config->iban) || !empty($plugin->config->payment_instructions))) {
 			$out->payment_instructions = (object) [
-				'payment_means_type_code' => !empty($plugin->config->iban) ? 30 : 1, // 30 = Credit transfer, 1 = other
+				'payment_means_type_code' => !empty($plugin->config->iban) ? '30' : '1', // 30 = Credit transfer, 1 = other
 			];
 
 			if (!empty($plugin->config->payment_instructions)) {
@@ -587,13 +856,13 @@ class Invoice extends Entity
 			}
 
 			if (!empty($plugin->config->iban)) {
-				$out->payment_instructions->credit_transfers = (object) [
+				$out->payment_instructions->credit_transfers = [(object) [
 					'payment_service_provider_identifier' => $plugin->config->bic ?? '',
 					'payment_account_identifier' => (object) [
 						'scheme' => 'IBAN',
 						'value' => $plugin->config->iban,
 					],
-				];
+				]];
 			}
 		}
 
@@ -602,7 +871,7 @@ class Invoice extends Entity
 			&& in_array($this->type, [self::TYPE_QUOTE, self::TYPE_CREDIT], true)) {
 			$out->preceding_invoice_reference = (object) [
 				'reference' => $this->invoice()->getReference(),
-				'issue_date' => $this->invoice()->date_created->format('Y-m-d'),
+				'issue_date' => $this->invoice()->issue_date->format('Y-m-d'),
 			];
 		}
 
@@ -623,7 +892,9 @@ class Invoice extends Entity
 
 		// Add mandatory mention of recovery costs (only for enterprise invoices)
 		// see https://www.economie.gouv.fr/entreprises/gerer-son-entreprise-au-quotidien/gerer-sa-comptabilite-et-ses-demarches/mentions-obligatoires-dune-facture-tout-savoir
-		if ($config->country === 'FR') {
+		if ($is_buyer_pro
+			&& $config->country === 'FR'
+			&& !$this->isQuote()) {
 			$out->notes[] = (object) [
 				'subject_code' => 'PMT',
 				'note' => 'En cas de retard de paiement, indemnité forfaitaire légale pour frais de recouvrement de 40 euros.',
@@ -637,6 +908,12 @@ class Invoice extends Entity
 			$out->notes[] = (object) [
 				'subject_code' => 'AAB',
 				'note' => 'Les réglements reçus avant la date d\'échéance ne donneront pas lieu à escompte.',
+			];
+		}
+		elseif ($this->isQuote()) {
+			$out->notes[] = (object) [
+				'subject_code' => 'OSI',
+				'note' => $plugin->getConfig('quote_info') ?? Invoices::DEFAULT_QUOTE_INFO,
 			];
 		}
 
@@ -674,15 +951,21 @@ class Invoice extends Entity
 			$vat[$vat_code]->vat_category_taxable_amount = Money::calc($vat[$vat_code]->vat_category_taxable_amount, '+', $e->net_amount);
 		}
 
-		$paid = '0.00'; // TODO
+		$paid = Money::fromInteger($this->paid_total, 2);
 
 		$out->totals = (object) [
+			// BT-115
 			'amount_due_for_payment'   => Money::calc(Money::calc($net_total, '+', $vat_total), '-', $paid),
+			// BT-106
 			'sum_invoice_lines_amount' => $net_total,
+			// BT-112
 			'total_with_vat'           => Money::calc($net_total, '+', $vat_total),
+			// BT-109
 			'total_without_vat'        => $net_total,
+			// BT-113
 			'paid_amount'              => $paid,
-			'total_vat_amount'         => $vat_total,
+			// BT-110
+			'total_vat_amount'         => (object) ['value' => $vat_total],
 		];
 
 		$out->vat_break_down = array_values($vat);
@@ -698,190 +981,21 @@ class Invoice extends Entity
 			}
 		}
 
-		if ($format === 'facturx') {
-			$xml = $this->exportAs('cii', $format);
-			$html = $this->exportAs('html', $format);
-			return $this->createFacturX($xml, $html);
-		}
-
-		$template = match ($format) {
-			'cii' => 'cii.xml',
-			'ubl' => 'ubl.xml',
-			'html' => 'print.html',
-		};
-
-		$tpl = Template::getInstance();
-
-		if ($format === 'html') {
-			$tpl->assign('is_org', true);
-			$tpl->assign('is_draft', $this->isDraft());
-			$tpl->assign('status', $this->status);
-			$tpl->assign('is_quote', $this->isQuote());
-			$tpl->assign(compact('parent_format'));
-
-			if (isset($_GET['print'])) {
-				$tpl->assign('facturx_enabled', $this->canExportAsFacturX());
-			}
-			else {
-				$tpl->assign('css', file_get_contents(__DIR__ . '/../../admin/invoice.css'));
-				$tpl->assign('export', true);
-			}
-		}
-
-		$tpl->assign('invoice', $this->getExport());
-
-		if ($format === 'cii') {
-			$tpl->setEscapeType('xml');
-		}
-
-		$out = $tpl->fetch(__DIR__ . '/../../templates/invoice/' . $template);
-
-		if ($format === 'cii') {
-			// [PEPPOL-EN16931-R008]-Document MUST not contain empty elements. (still status warning)
-			$out = preg_replace('!<(.*)>\s*</\\1>!', '', $out);
-		}
-
-		return $out;
+		return parent::exportAs($format, $parent_format);
 	}
 
 	public function streamAs(string $format, bool $download = false): void
 	{
-		$mimetype = match ($format) {
-			'facturx' => 'application/pdf',
-			'html'    => 'text/html',
-			default   => 'text/xml',
-		};
-
 		if ($this->status === self::STATUS_DRAFT && $format !== 'html') {
 			throw new \LogicException('Cannot download a draft');
 		}
 
-		header('Content-Type: ' . $mimetype);
-
-		header(sprintf('Content-Disposition: %s; filename="%s"', $download ? 'attachment' : 'inline', $this->getFilename($format)));
-
-		echo $this->exportAs($format);
+		parent::streamAs($format, $download);
 	}
 
-	public function downloadAs(string $format): void
+	public function getPaymentsTotal(): int
 	{
-		$this->streamAs($format, true);
-	}
-
-	public function getFilename(string $format): string
-	{
-		$extension = match($format) {
-			'facturx' => 'pdf',
-			'html'    => 'html',
-			default   => 'xml',
-		};
-
-		return ($this->getReference() ?? 'Brouillon') . '.' . $extension;
-	}
-
-	/**
-	 * @see https://www.ghostscript.com/blog/zugferd.html
-	 * TODO: reference here: https://fnfe-mpe.org/factur-x/qui-propose-factur-x/
-	 */
-	protected function createFacturX(string $xml, string $html): string
-	{
-		$signal = Plugins::fire('facturx.create', true, ['html' => $html, 'xml' => $xml], ['pdf_string' => null]);
-
-		if ($signal) {
-			if ($str = $signal->getOut('pdf_string')) {
-				return $str;
-			}
-			else {
-				throw new \LogicException('Signal facturx.create did not return a string');
-			}
-		}
-
-		$id = 'facturx_' . sha1(random_bytes(10));
-		$tmp_xml_dir = STATIC_CACHE_ROOT . '/' . $id;
-		$tmp_xml_file = $tmp_xml_dir . '/factur-x.xml';
-		$root = realpath(__DIR__ . '/../..');
-
-		// We can't use Static_Cache class as the file MUST be called "factur-x.xml"
-		// or it won't work!
-		mkdir($tmp_xml_dir);
-
-		file_put_contents($tmp_xml_file, $xml);
-
-		$cmd = null;
-
-		// Prince can directly create a valid Factur-X PDF using STDIN/STDOUT,
-		// without temporary files for HTML and PDF, much better
-		if (Utils::getPDFCommand() === 'prince') {
-			$cmd = sprintf(
-				'prince --http-timeout=3 --pdf-profile="PDF/A-3a" --pdf-xmp=%s --attach-data=%s -o - -',
-				escapeshellarg($root . '/factur-x/factur-x.xmp'),
-				escapeshellarg($tmp_xml_file)
-			);
-		}
-		// Weasyprint can also do it: https://github.com/Kozea/WeasyPrint/pull/2658
-		elseif (Utils::getPDFCommand() === 'weasyprint') {
-			$cmd = sprintf('weasyprint - - --attachment=%s --attachment-relationship=Data --xmp-metadata=%s --pdf-variant=pdf/a-3a',
-				escapeshellarg($tmp_xml_file),
-				escapeshellarg($root . '/factur-x/factur-x.xmp')
-			);
-		}
-
-		try {
-			if (null !== $cmd) {
-				$out = '';
-				// using function is mandatory, fn($data) => $out.= $data doesn't work!
-				Utils::exec($cmd, 10, $html, function($data) use (&$out) { $out .= $data; });
-				return $out;
-			}
-
-			if (!Utils::quick_exec('which gs', 1)) {
-				throw new \LogicException('Cannot create Factur-X file: ghostscript is not installed');
-			}
-
-			// If Prince is not available, use ghostscript
-			$tmp_pdf_file = Utils::filePDF($html);
-
-			$cmd = sprintf('gs --permit-file-read=%s'
-				. ' -sDEVICE=pdfwrite'
-				. ' -dPDFA=3'
-				. ' -sColorConversionStrategy=RGB'
-				. ' -sZUGFeRDXMLFile=%s'
-				. ' -sZUGFeRDProfile=%s'
-				. ' -sZUGFeRDVersion=2p1'
-				. ' -sZUGFeRDConformanceLevel=MINIMUM'
-				. ' -dPDFACompatibilityPolicy=1'
-				. ' -o %s %s %s',
-				escapeshellarg($root . ':' . STATIC_CACHE_ROOT),
-				escapeshellarg($tmp_xml_file),
-				escapeshellarg($root . '/factur-x/rgb.icc'),
-				escapeshellarg($path ?? '-'),
-				escapeshellarg($root . '/factur-x/zugferd.ps'),
-				escapeshellarg($tmp_pdf_file)
-			);
-
-			return Utils::quick_exec($cmd, 5);
-		}
-		finally {
-			if (isset($tmp_pdf_file)) {
-				Utils::safe_unlink($tmp_pdf_file);
-			}
-
-			Utils::safe_unlink($tmp_xml_file);
-			@rmdir($tmp_xml_dir);
-		}
-	}
-
-	public function canExportAsFacturX(): bool
-	{
-		if (Plugins::hasSignal('facturx.create')) {
-			return true;
-		}
-
-		if (in_array(Utils::getPDFCommand(), ['prince', 'weasyprint'], true)) {
-			return true;
-		}
-
-		return (bool) Utils::quick_exec('which gs', 1);
+		return $db->firstColumn(sprintf('SELECT SUM(l.credit) FROM %s WHERE p.id_invoice = ?;', self::PAYMENTS_JOIN), $this->id());
 	}
 
 	public function getPaymentsList(): DynamicList
@@ -905,10 +1019,7 @@ class Invoice extends Entity
 			],
 		];
 
-		$tables = 'acc_transactions t
-			INNER JOIN plugin_invoice_payments p ON p.id_transaction = t.id
-			INNER JOIN acc_transactions_lines l ON l.id_transaction = t.id';
-
+		$tables = self::PAYMENTS_JOIN;
 
 		$list = new DynamicList($columns, $tables, 'p.id_invoice = ' . (int)$this->id());
 		$list->orderBy('date', false);
@@ -927,10 +1038,32 @@ class Invoice extends Entity
 		return EM::getInstance(Line::class)->iterate('SELECT * FROM @TABLE WHERE id_invoice = ? ORDER BY number;', $this->id());
 	}
 
-
 	public function getVATExemptionOptions(): array
 	{
 		return Invoices::VAT_EXEMPTIONS;
 	}
 
+	public function validateWithSchematron(): void
+	{
+		$const = 'Paheko\Plugin\Invoice\CII_VALIDATOR_COMMAND';
+
+		if (!defined($const)) {
+			return;
+		}
+
+		$cmd = constant($const);
+
+		if (!$cmd) {
+			return;
+		}
+
+		$tmp = tempnam(CACHE_ROOT, 'cii-');
+		file_put_contents($tmp, parent::exportAs('cii'));
+		@header('Content-Type: text/plain');
+		$cmd = sprintf($cmd . ' 2>&1', $tmp);
+		echo "$cmd\n-----\n";
+		flush();
+		passthru($cmd);
+		@unlink($tmp);
+	}
 }

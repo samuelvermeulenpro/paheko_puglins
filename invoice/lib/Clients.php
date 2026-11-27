@@ -17,13 +17,7 @@ class Clients
 	{
 		$config = Config::getInstance();
 
-		$number = $config->org_business_number;
-
-		if ($config->country === 'FR') {
-			// SIREN is mandatory in Factur-X
-			// BR-FR-10/BT-30 : Le SIREN du vendeur (ram:ID) est obligatoire et doit être composé exactement de 9 chiffres
-			$number = substr($config->org_business_number, 0, 9);
-		}
+		$number = $config->org_business_number ?? '';
 
 		$person = (object) [
 			'name'            => $config->org_name,
@@ -72,5 +66,18 @@ class Clients
 		$list->setParameters($params);
 
 		return $list;
+	}
+
+	static public function reloadUsersData(): void
+	{
+		$db = DB::getInstance();
+		$db->begin();
+
+		foreach (EM::getInstance(Client::class)->iterate('SELECT * FROM @TABLE WHERE id_user IS NOT NULL;') as $user) {
+			$user->reloadUserData();
+			$user->save();
+		}
+
+		$db->commit();
 	}
 }
