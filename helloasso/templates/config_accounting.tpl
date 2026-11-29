@@ -19,9 +19,7 @@
 		<legend>Comptes à utiliser</legend>
 		<dl>
 			{input type="list" target="!acc/charts/accounts/selector.php?types=1&key=code" name="provider_account_code" label="Compte de HelloAsso" default=$provider_account help="HelloAsso étant un établissement bancaire ou assimilé, il doit avoir un compte 512, par exemple '512HA' pour les paiements qui sont reçus par ce prestataire. Quand HelloAsso reverse les fonds il suffit alors d'enregistrer un virement vers le vrai compte bancaire de l'association."  required=true}
-			{* TODO: for later
-			{input type="list" target="!acc/charts/accounts/selector.php?types=1&key=code" name="bank_account_code" label="Compte de banque des versements" default=$bank_account help="Sélectionner ici le compte bancaire qui reçoit les versements effectués par HelloAsso." can_delete=true}
-			*}
+			{input type="list" target="!acc/charts/accounts/selector.php?types=1&key=code" name="bank_account_code" label="Compte de banque des versements" default=$bank_account required=true help="Sélectionner ici le compte bancaire qui reçoit les versements effectués par HelloAsso."}
 			{input type="list" target="!acc/charts/accounts/selector.php?types=6&key=code" name="donation_account_code" label="Compte de recette pour les dons" default=$donation_account required=true help="Généralement il s'agit du compte « 754 — Ressources liées à la générosité du public »"}
 			{input type="list" target="!acc/charts/accounts/selector.php?types=6&key=code" name="payment_account_code" label="Compte de recette par défaut pour les autres types de recettes" default=$payment_account required=true help="Il sera possible de spécifier un compte différent pour chaque campagne et option, mais si aucun compte n'est spécifié pour l'option et la campagne, c'est celui-ci qui sera utilisé."}
 		</dl>

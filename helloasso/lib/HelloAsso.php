@@ -130,7 +130,7 @@ class HelloAsso
 		return $date;
 	}
 
-	public function sync(bool $forms, bool $orders, bool $payments = false): void
+	public function sync(bool $forms, bool $orders, bool $payments = false, bool $cashout = false): void
 	{
 		if ($forms) {
 			Forms::sync();
@@ -145,6 +145,10 @@ class HelloAsso
 
 			if ($payments) {
 				//Payments::sync($org_slug);
+			}
+
+			if ($cashout) {
+				Cashouts::sync($org_slug);
 			}
 		}
 

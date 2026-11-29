@@ -10,10 +10,11 @@ $last_sync = $ha->getLastSync();
 $sync = [
 	'forms' => !$last_sync || !empty($_POST['forms']),
 	'orders' => !$last_sync || !empty($_POST['orders']),
+	'cashout' => !$last_sync || !empty($_POST['cashout']),
 ];
 
 $form->runIf('sync', function() use ($ha, $sync) {
-	$ha->sync($sync['forms'], $sync['orders']);
+	$ha->sync($sync['forms'], $sync['orders'], false, $sync['cashout']);
 }, $csrf_key, './');
 
 $tpl->assign(compact('last_sync', 'csrf_key', 'sync'));

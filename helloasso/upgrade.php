@@ -2,6 +2,9 @@
 
 namespace Paheko;
 
+use Paheko\Plugin\HelloAsso\Cashouts;
+use Paheko\Plugin\HelloAsso\HelloAsso;
+
 $db = DB::getInstance();
 
 $old_version = $plugin->oldVersion();
@@ -45,4 +48,22 @@ if (version_compare($old_version, '1.0.3', '<')) {
 
 if (version_compare($old_version, '1.1.0', '<')) {
 	$db->exec('ALTER TABLE plugin_helloasso_payments ADD COLUMN method TEXT NOT NULL DEFAULT \'Carte\';');
+}
+
+if (version_compare($old_version, '1.2.0', '<')) {
+	$db->exec('CREATE TABLE IF NOT EXISTS plugin_helloasso_cashouts (
+		id INTEGER PRIMARY KEY NOT NULL,
+
+		org_name TEXT NOT NULL,
+		org_slug TEXT NOT NULL,
+
+		start_date TEXT NOT NULL,
+		end_date TEXT NOT NULL,
+		creation_date TEXT NOT NULL,
+		amount INTEGER NOT NULL,
+
+		id_transaction INTEGER NULL REFERENCES acc_transactions(id) ON DELETE SET NULL,
+
+		raw_data TEXT NOT NULL
+	);');
 }

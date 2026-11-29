@@ -351,6 +351,35 @@ class API
 		}
 	}
 
+	public function listCashouts(string $organization, array $params = []): stdClass
+	{
+		if (!preg_match('/^[a-z0-9_-]+$/', $organization)) {
+			throw new \RuntimeException('Invalid organization slug');
+		}
+
+		$result = $this->GET(sprintf('v5/organizations/%s/cash-out/history', $organization), $params);
+
+		$this->assertCashout($result);
+
+		return $result;
+	}
+
+	protected function assertCashout($result)
+	{
+		$this->assert(isset($result->data));
+		$this->assert(is_array($result->data));
+		$this->assert(isset($result->pagination->totalCount));
+
+		if (count($result->data)) {
+			$r = $result->data[0];
+			$this->assert(isset($r->creationDate));
+			$this->assert(strtotime($r->endDate));
+			$this->assert(strtotime($r->startDate));
+			$this->assert(isset($r->id));
+			$this->assert(is_float($r->totalAmount));
+		}
+	}
+
 	public function syncWithPagination(string $api_method, string $organization, array $params = []): \Generator
 	{
 		$params['pageSize'] = HelloAsso::getPageSize();
